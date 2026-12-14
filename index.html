@@ -299,6 +299,7 @@ body.onb .wrap{max-width:540px;min-height:100dvh;padding:0 18px;display:block}
 .obacc{border:1px solid var(--line);background:var(--surface);border-radius:14px;padding:12px;display:grid;gap:10px}
 .obacc-h{display:flex;gap:6px}.obacc-h input{flex:1;font-weight:600}.obx{font-size:22px;padding:0 10px}
 .obtypes{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.obtypes .seg{padding:6px 6px;min-height:40px;white-space:normal;line-height:1.15;font-size:14px}.obadd{justify-self:start}
+.obshow{display:flex;gap:8px;align-items:center}.obshow input{width:auto;min-height:0}
 .obrec{display:grid;grid-template-columns:90px 1fr;gap:10px;text-align:left;align-items:start;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px;white-space:normal;line-height:1.35;font-weight:400;color:var(--ink)}
 @media (min-width:700px){.obgrid{grid-template-columns:1fr 1fr 1fr}}
 </style>
@@ -504,6 +505,7 @@ function applyRaw(R, op){
   const del = (rows, key) => rows.filter(r => String(r[0])!==String(key));
   const e = x => x==null ? '' : x;
   switch(op.t){
+    case 'init': { const src = JSON.parse(JSON.stringify(op.raw || {})); Object.keys(R).forEach(k => delete R[k]); Object.assign(R, emptyRaw(), src); break; }
     case 'day': up(R.journal, op.date, [op.date, e(op.spent), e(op.smoke), e(op.commute), e(op.note)]); break;
     case 'session': if (R.seances.some(r => r[0]===op.id)) break;
       R.seances.push([op.id, op.date, op.kind, e(op.title), e(op.phase), e(op.note)]);
@@ -607,6 +609,7 @@ function xpGainText(){
 function enqueue(op){ if (!xpBase){ xpBase = xpSnap() || false; setTimeout(() => { const g = xpGainText(); if (g) toast(g); }, 0); }
   op.qid = uid('q'); outbox.push(op); lsSet(LS.outbox, outbox); rebuild(); scheduleRender(); flush(); }
 async function flush(){
+  if (conn.sb) return sbFlush();
   if (conn.local){ if (!outbox.length) return; const R = JSON.parse(JSON.stringify(raw || emptyRaw())); outbox.forEach(op => applyRaw(R, op)); raw = R; lsSet(LS.cache, raw); outbox = []; lsSet(LS.outbox, outbox);
     rebuild(); sync = { state:'ok', err:'', at:new Date() }; sim = null; scheduleRender(); return; }
   if (flushing || !conn.url || !conn.token) return;
@@ -630,6 +633,146 @@ function syncLine(){
   const n = outbox.length;
   const t = sync.state==='sync' ? 'Synchronisation…' : sync.state==='err' ? 'Pas envoyé ('+esc(sync.err)+')'+(n?' · '+n+' entrée'+(n>1?'s':'')+' en attente':'') : sync.at ? 'Synchronisé à '+sync.at.toLocaleTimeString('fr-CA',{hour:'2-digit',minute:'2-digit'}) : 'Données de l’appareil';
   return `<div id="syncLine" class="row between small"><span style="white-space:normal;min-width:0" class="pill ${sync.state==='err'?'miss':sync.state==='ok'?'ok':'na'}">${t}</span>${sync.state==='err'?'<button class="ghost" data-act="retry">Réessayer</button>':''}</div>`;
+}
+
+// ===== Compte en ligne (Supabase) =====
+// Chaque action (op) est gardée en ligne dans la table « ops », dans l'ordre. L'app rejoue les ops pour reconstruire les données.
+// Hors ligne, les ops attendent dans la file (outbox) et partent au retour du réseau. Les règles RLS de la base font que
+// chaque personne ne voit que ses propres ops. La clé « publishable » est faite pour être dans une page web.
+const SB = { url:'https://drubkuxszrbygblwegpn.supabase.co', key:'sb_publishable_9zpj446U47fJgeiU5ACSQw_i9O53bc2' };
+let auth = lsGet('woa-auth'), lastOp = lsGet('woa-last') || 0, sbLoaded = false, gate = null, gateLocal = null;
+conn.sb = !!auth;
+const SB_ERR = { invalid_credentials:'Courriel ou mot de passe incorrect.', user_already_exists:'Ce courriel a déjà un compte. Touche « J’ai déjà un compte » pour te connecter.', email_exists:'Ce courriel a déjà un compte. Touche « J’ai déjà un compte » pour te connecter.',
+  weak_password:'Mot de passe trop faible : au moins 8 caractères.', email_address_invalid:'Ce courriel ne semble pas valide.', validation_failed:'Vérifie le courriel et le mot de passe.',
+  over_request_rate_limit:'Trop d’essais. Attends quelques minutes.', over_email_send_rate_limit:'Trop d’essais. Attends quelques minutes.', email_not_confirmed:'Ce compte attend une confirmation par courriel. la personne qui gère l’app doit désactiver « Confirm email » dans Supabase.',
+  signup_disabled:'Les nouvelles inscriptions sont fermées pour l’instant.', email_address_not_authorized:'Le serveur bloque l’envoi de courriels. la personne qui gère l’app doit désactiver « Confirm email » dans Supabase.' };
+function sbErr(j, status){ const c = j.error_code || j.code || '', m = j.msg || j.error_description || j.message || j.error || '';
+  const e = new Error(SB_ERR[c] || (status===401 || status===403 ? 'Session expirée : reconnecte-toi.' : m || 'Erreur du serveur ('+status+')')); e.code = c; e.status = status; return e; }
+async function sbJson(r){ const tx = await r.text(); let j = null; try { j = tx ? JSON.parse(tx) : null; } catch(e){} return j; }
+async function sbAuth(path, body, at){ const r = await fetch(SB.url+'/auth/v1/'+path, { method:'POST', headers: Object.assign({ apikey:SB.key, 'Content-Type':'application/json' }, at ? { Authorization:'Bearer '+at } : {}), body: JSON.stringify(body||{}) });
+  const j = await sbJson(r); if (!r.ok) throw sbErr(j || {}, r.status); return j || {}; }
+function setSession(j){ auth = { at:j.access_token, rt:j.refresh_token, exp: Date.now() + (+j.expires_in || 3600) * 1000, uid:j.user.id, email:j.user.email }; lsSet('woa-auth', auth); conn.sb = true; }
+async function sbToken(){
+  if (!auth) throw new Error('non connecté');
+  if (Date.now() > auth.exp - 60000){
+    try { setSession(await sbAuth('token?grant_type=refresh_token', { refresh_token:auth.rt })); }
+    catch(e){ if (e.status >= 400 && e.status < 500){ auth.expired = true; lsSet('woa-auth', auth); } throw e; } }
+  return auth.at;
+}
+async function sbRest(path, opt){ opt = opt || {}; const at = await sbToken();
+  const r = await fetch(SB.url+'/rest/v1/'+path, { method: opt.method || 'GET', body: opt.body, headers: Object.assign({ apikey:SB.key, Authorization:'Bearer '+at, 'Content-Type':'application/json' }, opt.headers || {}) });
+  const j = await sbJson(r);
+  if (!r.ok){ if (r.status===401){ auth.exp = 0; lsSet('woa-auth', auth); } throw sbErr(j || {}, r.status); }
+  return j; }
+// Récupère les ops plus récentes que la dernière vue et les rejoue sur les données gardées en cache.
+async function sbPull(){
+  for (;;){ const rows = await sbRest('ops?select=id,op&id=gt.'+lastOp+'&order=id.asc&limit=1000');
+    const R = raw || emptyRaw(); (rows || []).forEach(x => { applyRaw(R, x.op); lastOp = x.id; }); raw = R;
+    lsSet(LS.cache, raw); lsSet('woa-last', lastOp);
+    if (!rows || rows.length < 1000) break; }
+  sbLoaded = true;
+}
+async function sbFlush(){
+  if (flushing || !auth || auth.expired) return;
+  flushing = true; const batch = outbox.slice(); sync.state = 'sync'; renderSync();
+  try {
+    if (batch.length) await sbRest('ops?on_conflict=user_id,qid', { method:'POST', headers:{ Prefer:'resolution=ignore-duplicates,return=minimal' }, body: JSON.stringify(batch.map(op => ({ user_id:auth.uid, qid:op.qid, op }))) });
+    const sent = new Set(batch.map(o => o.qid)); outbox = outbox.filter(o => !sent.has(o.qid)); lsSet(LS.outbox, outbox);
+    await sbPull(); rebuild(); sync = { state:'ok', err:'', at:new Date() };
+  } catch(e){
+    sync.state = 'err'; sync.err = (navigator.onLine === false || (e && e.name==='TypeError')) ? 'pas de réseau, réessai automatique' : (e && e.message || 'erreur réseau');
+  }
+  flushing = false; sim = null; scheduleRender();
+  if (sync.state==='ok' && outbox.length) sbFlush();
+}
+// Après une connexion ou une inscription : on lit le compte ; s'il est vide, on y envoie les données de l'appareil (s'il y en a).
+async function sbEnter(j, localRaw){
+  setSession(j); conn.local = false; lsSet('woa-local', null);
+  raw = emptyRaw(); lastOp = 0; outbox = []; lsSet(LS.outbox, outbox); lsSet('woa-last', 0);
+  await sbPull();
+  if (!raw.reglages.length && localRaw && localRaw.reglages && localRaw.reglages.length){ outbox = [{ t:'init', raw:localRaw, qid:uid('q') }]; lsSet(LS.outbox, outbox); }
+  gate = null; gateLocal = null; rebuild(); render(); sbFlush();
+}
+function sbClearLocal(){
+  ['woa-auth','woa-cache','woa-outbox','woa-last','woa-local','woa-ob'].forEach(k => lsSet(k, null));
+  auth = null; conn.sb = false; conn.local = false; raw = null; outbox = []; lastOp = 0; sbLoaded = false; gate = null; gateLocal = null;
+  S.cfg = null; Object.assign(ob, { step:0, mode:null }); rebuild(); location.hash = ''; render();
+}
+async function sbLogout(){ try { if (auth && !auth.expired) await sbAuth('logout', {}, auth.at); } catch(e){} sbClearLocal(); toast('Déconnecté. Tes données restent sauvegardées dans ton compte.'); }
+async function sbDeleteAccount(){ try { await sbRest('rpc/delete_my_account', { method:'POST', body:'{}' }); sbClearLocal(); toast('Compte et données supprimés.'); }
+  catch(e){ toast('Suppression impossible : '+(e.message || 'erreur')+'. Réessaie avec du réseau.'); } }
+function exportData(){
+  const R = JSON.parse(JSON.stringify(raw || emptyRaw())); outbox.forEach(op => applyRaw(R, op));
+  const blob = new Blob([JSON.stringify({ app:'Woarg', exporte:new Date().toISOString(), compte: auth ? auth.email : null, donnees:R }, null, 1)], { type:'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'woarg-mes-donnees-'+TODAY()+'.json'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+// ---------- Écrans de compte (plein écran, même style que l'accueil) ----------
+function gateView(){
+  const exp = auth && auth.expired, email = esc((auth && auth.email) || ob.email || '');
+  const pw = (ac) => `<label class="f">Mot de passe<input data-gate="pw" type="password" autocomplete="${ac}" minlength="8" placeholder="${ac==='new-password' ? 'au moins 8 caractères' : ''}"></label>
+    <label class="obshow small muted"><input type="checkbox" data-act="gateShow"> Afficher le mot de passe</label>`;
+  const em = `<label class="f">Courriel<input data-gate="email" type="email" inputmode="email" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="toi@exemple.com" value="${email}"></label>`;
+  const back = !exp ? `<button class="ghost obback" data-act="gateBack" aria-label="Retour">‹</button>` : '';
+  if (gate==='login') return `<div class="obw"><div class="obbar">${back}</div><div class="obq"><h1>${exp ? 'Reconnecte-toi' : 'Connexion'}</h1>
+      <p class="muted">${exp ? 'Ta session a expiré. Tes entrées sur cet appareil sont gardées et partiront dès que tu seras reconnecté.' : gateLocal ? 'Si ce compte contient déjà une carte, elle remplace celle de cet appareil.' : 'Retrouve ta carte de joueur sur cet appareil.'}</p>
+      ${em}${pw('current-password')}<p class="small muted">Mot de passe oublié ? Écris à la personne qui t’a invité : la récupération par courriel n’est pas encore offerte.</p></div>
+    <div class="obfoot">${!exp ? `<button class="ghost" data-act="gateTo" data-v="signup">Je n’ai pas de compte</button>` : `<button class="ghost" data-act="gateLogout">Changer de compte</button>`}<button class="primary obnext" data-act="gateGo">Me connecter</button></div></div>`;
+  return `<div class="obw"><div class="obbar">${back}</div><div class="obq"><h1>Sauvegarde ta carte</h1>
+      <p class="muted">Avec un compte, ta carte est gardée en ligne : tu la retrouves sur ton téléphone et ton ordinateur, et tu ne perds rien si tu changes d’appareil. Toi seul y as accès.</p>
+      ${em}${pw('new-password')}<p class="small muted">Note ton mot de passe : la récupération par courriel n’est pas encore offerte.</p></div>
+    <div class="obfoot">${gate==='signup-ob' ? `<button class="ghost" data-act="gateSkip">Continuer sans compte (sur cet appareil seulement)</button>` : `<button class="ghost" data-act="gateTo" data-v="login">J’ai déjà un compte</button>`}
+      <button class="primary obnext" data-act="gateGo">Créer mon compte</button></div></div>`;
+}
+function gateRender(){ document.body.classList.add('onb'); const tt = document.getElementById('toast'); if (tt) tt.remove();
+  const v = document.getElementById('view'); v.innerHTML = gateView(); scrollTo(0, 0);
+  if (matchMedia('(pointer:fine)').matches){ const f = v.querySelector('[data-gate=email]'); (f && !f.value ? f : v.querySelector('[data-gate=pw]')).focus({ preventScroll:true }); } }
+let gateBusy = false;
+async function gateAct(a, b){
+  const v = k => ((document.querySelector('[data-gate='+k+']') || {}).value || '').trim();
+  if (a==='gateShow'){ const p = document.querySelector('[data-gate=pw]'); if (p) p.type = b.checked ? 'text' : 'password'; return; }
+  if (a==='gateBack'){ if (gate==='signup-ob'){ gate = null; ob.step = OB_STEPS.indexOf('recap'); obSave(); obRender(); return; } gate = null; gateLocal = null; render(); return; }
+  if (a==='gateTo'){ ob.email = v('email'); gate = b.dataset.v; gateRender(); return; }
+  if (a==='gateSkip'){ gate = null; obFinish(); return; }
+  if (a==='gateLogout'){ sbClearLocal(); return; }
+  if (a==='gateOpen'){ gate = 'signup'; gateLocal = JSON.parse(JSON.stringify(raw || emptyRaw())); gateRender(); return; }
+  if (a!=='gateGo' || gateBusy) return;
+  const email = v('email').toLowerCase(), pw = (document.querySelector('[data-gate=pw]') || {}).value || '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){ toast('Entre un courriel valide.'); return; }
+  if (pw.length < 8){ toast('Le mot de passe doit avoir au moins 8 caractères.'); return; }
+  gateBusy = true; b.disabled = true; const old = b.textContent; b.textContent = gate==='login' ? 'Connexion…' : 'Création du compte…';
+  try {
+    if (gate==='login'){
+      const j = await sbAuth('token?grant_type=password', { email, password:pw });
+      if (auth && auth.expired && auth.uid===j.user.id){ setSession(j); gate = null; render(); sbFlush(); toast('Reconnecté.'); }
+      else await sbEnter(j, gateLocal);
+    } else {
+      const j = await sbAuth('signup', { email, password:pw });
+      if (!j.access_token) throw new Error('Compte créé, mais le serveur demande une confirmation par courriel. la personne qui gère l’app doit désactiver « Confirm email » dans Supabase.');
+      if (gate==='signup-ob'){ setSession(j); conn.local = false; raw = emptyRaw(); lastOp = 0; sbLoaded = true; gate = null; obFinish(); }
+      else await sbEnter(j, gateLocal);
+      toast('Compte créé. Ta carte est sauvegardée en ligne.');
+    }
+  } catch(e){ toast(e && e.name==='TypeError' ? 'Pas de réseau. Réessaie quand tu es connecté.' : (e.message || 'Erreur')); if (b.isConnected){ b.disabled = false; b.textContent = old; } }
+  gateBusy = false;
+}
+document.addEventListener('keydown', e => { if (e.key==='Enter' && gate && e.target.matches('[data-gate]')){ e.preventDefault(); const b = document.querySelector('[data-act=gateGo]'); if (b) b.click(); } });
+// Section « Compte » des paramètres
+function accountHtml(){
+  if (conn.sb) return `<h3>Compte</h3><div class="small">Connecté : <b>${esc(auth.email)}</b>. Ta carte est sauvegardée en ligne.</div>
+    <div class="row"><button id="aExp">Télécharger mes données</button><button id="aOut">Me déconnecter</button></div>
+    <button id="aDel" class="ghost" style="color:var(--bad)">Supprimer mon compte et mes données</button>`;
+  return `<h3>Compte</h3><div class="small">Tes données sont seulement sur cet appareil. Crée un compte pour les sauvegarder en ligne.</div>
+    <div class="row"><button class="primary" id="aNew">Créer mon compte</button><button id="aIn">J’ai déjà un compte</button></div>
+    <div class="row"><button id="aExp">Télécharger mes données</button><button id="aReset" class="ghost" style="color:var(--bad)">Recommencer à zéro</button></div>`;
+}
+function accountMount(el){
+  const on = (id, f) => { const x = el.querySelector(id); if (x) x.onclick = f; };
+  on('#aExp', exportData);
+  on('#aNew', () => { closeSheet(); gate = 'signup'; gateLocal = JSON.parse(JSON.stringify(raw || emptyRaw())); gateRender(); });
+  on('#aIn', () => { closeSheet(); gate = 'login'; gateLocal = JSON.parse(JSON.stringify(raw || emptyRaw())); gateRender(); });
+  on('#aOut', e => { const n = outbox.length; confirmIn(e.currentTarget, n ? n+' entrée'+(n>1?'s':'')+' pas encore envoyée'+(n>1?'s':'')+' : confirmer ?' : 'Confirmer', () => { closeSheet(); sbLogout(); }); });
+  on('#aDel', e => confirmIn(e.currentTarget, 'Tout effacer pour de bon ?', () => { closeSheet(); sbDeleteAccount(); }));
+  on('#aReset', e => confirmIn(e.currentTarget, 'Tout effacer sur cet appareil ?', () => { closeSheet(); sbClearLocal(); }));
 }
 
 // ===== Calculs dérivés =====
@@ -848,14 +991,18 @@ function render(){
   const ae = document.activeElement;
   if (ae && view.contains(ae) && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)){ ae.addEventListener('focusout', () => setTimeout(scheduleRender, 400), { once:true }); return; }
   charts.forEach(c => c.destroy()); charts = [];
-  if (!conn.local && (!conn.url || !conn.token)){ obRender(false); return; }
+  if (gate || (conn.sb && auth.expired)){ gate = gate || 'login'; gateRender(); return; }
+  if (!conn.local && !conn.sb){ obRender(false); return; }
+  if (conn.sb && !S.cfg){
+    if (sbLoaded && !outbox.length){ if (ob.step < 1) ob.step = 1; obRender(false); return; }
+    document.body.classList.add('onb');
+    view.innerHTML = `<div class="obw obhi"><div class="obmid"><img src="icon-192.png" alt="" class="oblogo ${sync.state==='err' ? '' : 'obspin'}"><h1>${sync.state==='err' ? 'Impossible de charger ta carte' : 'Chargement de ta carte…'}</h1>${sync.state==='err' ? `<p class="muted">${esc(sync.err)}</p><button class="primary" data-act="retry">Réessayer</button><button class="ghost" data-act="gateLogout">Changer de compte</button>` : ''}</div></div>`;
+    if (!flushing && sync.state!=='err') flush(); return; }
   document.body.classList.remove('onb');
   const tab = currentTab();
   document.querySelectorAll('nav.tabs a').forEach(a => a.setAttribute('aria-current', a.dataset.tab===tab ? 'page' : 'false'));
   let html = statusBanner() + (S.cfg ? draftBanner() : '');
-  if (!conn.local && (!conn.url || !conn.token)) html = onboardingView();
-  else if (!conn.local && !S.cfg && sync.state==='err' && !raw) html = setupView();
-  else if (!S.cfg) html += '<div class="card muted">'+(sync.state==='sync'?'Chargement de ton Google Sheets…':'Aucune donnée reçue. Vérifie que le fichier a bien les onglets Réglages, Programme, etc.')+'</div>';
+  if (!S.cfg) html += '<div class="card muted">'+(sync.state==='sync'?'Chargement de ta carte…':'Aucune donnée reçue. Vérifie que le fichier a bien les onglets Réglages, Programme, etc.')+'</div>';
   else html += ({ jour:viewJour, carriere:viewCareer, entrainement:viewTrain, argent:viewMoney, corps:viewBody }[tab])();
   view.innerHTML = relabel(html);
   if (S.cfg) syncReminders();
@@ -864,7 +1011,7 @@ function render(){
   if (S.cfg) maybeAutoResume();
 }
 function statusBanner(){
-  if (conn.local || !conn.url || !conn.token) return '';
+  if (!conn.sb) return '';
   return syncLine();
 }
 // ---------- Accueil (première ouverture) : une question par écran, puis l'app se charge selon les réponses ----------
@@ -887,7 +1034,7 @@ function onboardingView(){
     return `<div class="obw obhi"><div class="obmid"><img src="icon-192.png" alt="" class="oblogo"><h1 class="obtitle">Woarg</h1>
       <p>Ton activité physique et ton argent deviennent des notes de joueur, comme dans un jeu de sport.</p>
       <p class="muted">Tu fais ce que tu as prévu, tu progresses. Tu lâches, tes notes s’usent doucement.</p></div>
-      <div class="obfoot"><button class="primary obnext" data-act="obNext">Créer ma carte de joueur</button><p class="small muted">Environ 2 minutes. Tes réponses restent sur cet appareil.</p></div></div>`;
+      <div class="obfoot"><button class="primary obnext" data-act="obNext">Créer ma carte de joueur</button>${conn.sb ? '' : `<button class="ghost" data-act="gateTo" data-v="login">J’ai déjà un compte</button>`}<p class="small muted">Environ 2 minutes.</p></div></div>`;
   }
   if (st==='name'){ q = 'Comment tu t’appelles ?'; help = 'Ton prénom ou ton surnom. Il apparaît sur ta carte de joueur.'; body = inp('name', 'Prénom', 'ex. Max'); }
   if (st==='act'){ q = 'Quelle est ton activité principale ?'; help = 'Ton programme de départ et ton premier groupe de notes s’adaptent à ce choix. Tu peux faire d’autres sports à côté : ils comptent aussi.';
@@ -910,7 +1057,7 @@ function onboardingView(){
     body = `<div class="grid2">${inp('bud', 'Par jour ($)', 'ex. 30', 'num')}${inp('budSat', 'Le samedi ($, facultatif)', 'pareil si vide', 'num')}</div>`; }
   if (st==='body'){ q = 'Ton poids (facultatif)'; help = 'Sert à la note Composition. Laisse vide si ça ne t’intéresse pas.';
     body = `<div class="grid2">${inp('w', 'Aujourd’hui (lb)', '', 'num')}${inp('goal', 'Visé (lb)', '', 'num')}</div>`; skip = `<button class="ghost" data-act="obSkip">Passer</button>`; }
-  if (st==='recap'){ q = 'C’est bon ?'; help = 'Touche une ligne pour la modifier.'; next = 'Créer ma carte';
+  if (st==='recap'){ q = 'C’est bon ?'; help = 'Touche une ligne pour la modifier.'; next = conn.sb ? 'Créer ma carte' : 'Suivant';
     const card = obCard(), line = (s, l, v) => `<button class="obrec" data-act="obJump" data-v="${s}"><span class="muted small">${l}</span><span>${v}</span></button>`;
     body = `<div class="obstack">${line('name', 'Nom', esc(ob.name.trim()))}${line('act', 'Activité', esc(PROFILES[ob.act].label)+' · '+ob.n+' séances par semaine')}${line('lvl', 'Niveau', ob.lvl==='facile' ? 'Facile' : 'Difficile')}
       ${line('acc', 'Comptes', obBanks().map(a => esc(a.name)+' '+money(a.bal)).join('<br>') || '—')}
@@ -941,9 +1088,9 @@ function obCheck(){
 }
 function obAct(a, b){
   if (a==='obNext'){ const err = obCheck(); if (err){ toast(err); return true; }
-    if (OB_STEPS[ob.step]==='recap'){ obFinish(); return true; }
+    if (OB_STEPS[ob.step]==='recap'){ if (conn.sb) obFinish(); else { gate = 'signup-ob'; gateRender(); } return true; }
     ob.step = ob.jumpBack ? OB_STEPS.indexOf('recap') : ob.step + 1; ob.jumpBack = false; }
-  else if (a==='obBack'){ ob.step = ob.jumpBack ? OB_STEPS.indexOf('recap') : Math.max(0, ob.step - 1); ob.jumpBack = false; }
+  else if (a==='obBack'){ ob.step = ob.jumpBack ? OB_STEPS.indexOf('recap') : Math.max(conn.sb ? 1 : 0, ob.step - 1); ob.jumpBack = false; }
   else if (a==='obSkip'){ ob.w = ''; ob.goal = ''; ob.step++; }
   else if (a==='obJump'){ ob.step = OB_STEPS.indexOf(b.dataset.v); ob.jumpBack = true; }
   else if (a==='obType'){ ob.accs[+b.dataset.i].type = b.dataset.v; }
@@ -977,9 +1124,10 @@ function obStart(){
   const R = emptyRaw(); R.reglages = reg; R.programme = programRows(ob.act);
   R.soldes.push([t, n(main.bal) ?? 0, sec ? n(sec.bal) ?? 0 : 0, '', card ? Math.abs(n(card.bal) ?? 0) : 0, '', '', '', 'Accueil']);
   if (n(ob.w)) R.pesees.push([t, n(ob.w), '', '', '']);
-  raw = R; lsSet(LS.cache, raw); conn.local = true; lsSet('woa-local', true); outbox = []; lsSet(LS.outbox, outbox);
+  if (conn.sb){ raw = raw || emptyRaw(); outbox = [{ t:'init', raw:R, qid:uid('q') }]; lsSet(LS.outbox, outbox); }
+  else { raw = R; lsSet(LS.cache, raw); conn.local = true; lsSet('woa-local', true); outbox = []; lsSet(LS.outbox, outbox); }
   try { localStorage.removeItem(OB_KEY); } catch(e){}
-  document.body.classList.remove('onb'); rebuild(); location.hash = '#jour'; render(); toast('C’est parti ! Ton programme '+PROFILES[ob.act].label.toLowerCase()+' est prêt dans Muscu.');
+  document.body.classList.remove('onb'); rebuild(); location.hash = '#jour'; render(); if (conn.sb) flush(); toast('C’est parti ! Ton programme '+PROFILES[ob.act].label.toLowerCase()+' est prêt dans Muscu.');
 }
 function setupView(){
   return `<header class="top"><div><div class="muted small">Première ouverture sur cet appareil</div><h1>Connecter ton Google Sheets</h1></div></header>
@@ -1088,7 +1236,7 @@ const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 function relabel(s){ if (typeof s !== 'string' || !s) return s;
   return s.replace(/Wealthsimple \(chèque\)|Wealthsimple chèque|WS chèque/g, ACCN.sec).replace(/\bWS\b/g, ACCN.secShort || ACCN.sec)
     .replace(/Desjardins/g, ACCN.main).replace(/Capital One/g, ACCN.card).replace(/Montreal Titan Arms/g, ACCN.club)
-    .replace(/(séances?) de force/g, (m, a) => ['aw','muscu'].includes(PROF_K) ? m : a); }
+    .replace(/(séances?) de force/g, (m, a) => ['aw','muscu'].includes(PROF_K) ? m : a).replace(/ton Google Sheets/g, conn.sb ? 'ton compte en ligne' : 'cet appareil'); }
 // Textes ajoutés après l'affichage (analyses, cartes calculées ensuite) : on renomme aussi les comptes.
 function relabelDom(root){ if (!root || ACCN.main==='Desjardins' && ACCN.card==='Capital One' && ACCN.sec==='WS chèque' && ['aw','muscu'].includes(PROF_K)) return;
   const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let nd; while ((nd = w.nextNode())){ const t = relabel(nd.nodeValue); if (t !== nd.nodeValue) nd.nodeValue = t; } }
@@ -1782,7 +1930,7 @@ function viewJour(){
     sugFrom = prevSnap.date; for (let x = addDays(prevSnap.date,1); x <= d; x = addDays(x,1)) sugSpent += budgetFor(c, x); }
   const val = (id, def) => (jd.d===d && jd.v[id]!=null) ? jd.v[id] : def;
   const inp = (id, def, extra) => `<input id="${id}" data-j="1" data-orig="${esc(def)}" inputmode="decimal" value="${esc(val(id, def))}" ${extra||''}>`;
-  let h = `<header class="top"><div><div class="muted small">${(() => { const r = ratings(), m = matchOf(wkStart(d)); return `<a class="sub" href="#carriere">OVR ${Math.round(r.ovr)} · semaine ${m.score}</a>`; })()}</div><div class="row" style="gap:4px"><button class="ghost" data-act="dayPrev" style="min-width:40px" aria-label="Jour précédent">‹</button><h1>${d===t?'Aujourd’hui':esc(dshort(d))}</h1><button class="ghost" data-act="dayNext" style="min-width:40px" aria-label="Jour suivant" ${d>=t?'disabled':''}>›</button></div></div></header>`;
+  let h = (conn.local ? `<section class="card row between" style="align-items:center"><span class="small">Ta carte est seulement sur cet appareil.</span><button class="primary" data-act="gateOpen">Sauvegarder en ligne</button></section>` : '') + `<header class="top"><div><div class="muted small">${(() => { const r = ratings(), m = matchOf(wkStart(d)); return `<a class="sub" href="#carriere">OVR ${Math.round(r.ovr)} · semaine ${m.score}</a>`; })()}</div><div class="row" style="gap:4px"><button class="ghost" data-act="dayPrev" style="min-width:40px" aria-label="Jour précédent">‹</button><h1>${d===t?'Aujourd’hui':esc(dshort(d))}</h1><button class="ghost" data-act="dayNext" style="min-width:40px" aria-label="Jour suivant" ${d>=t?'disabled':''}>›</button></div></div></header>`;
   if (d===t) h += upcomingHtml(t);   // rappels : événements et montants prévus
   h += weekReviewHtml();   // le dimanche et le lundi
   // Entraînement
@@ -2153,7 +2301,7 @@ function viewMoney(){
     ${pj.warns.slice(0,3).map(warnHtml).join('')}
     <div class="chart"><canvas id="cMoney" aria-label="Prévision des soldes"></canvas></div>
     <details><summary>Paye par paye</summary><div class="tablewrap"><table><thead><tr><th>Paye</th><th class="n">Desjardins après</th><th class="n">Vers la carte</th><th class="n">Solde carte</th></tr></thead><tbody>${pays.slice(0,14).map(r => `<tr><td>${dday(r.date)}</td><td class="n">${money0(r.D)}</td><td class="n">${money0(r.payAmt)}</td><td class="n">${money0(r.C)}</td></tr>`).join('')}</tbody></table></div></details></section>`;
-  h += `<button data-act="settings">Paramètres : paye, carte, virement, connexion</button>`;
+  h += `<button data-act="settings">Paramètres : paye, carte, compte</button>`;
   return h;
 }
 const recLine = r => `<div class="recline ${r.active?'':'off'}" data-act="recEdit" data-id="${r._id}" role="button" tabindex="0"><div><div>${esc(r.name)}</div>${r.note?`<div class="muted small">${esc(r.note)}</div>`:''}</div><span class="muted small">le ${r.day}${r.until ? ' au '+r.until : ''}</span><span class="num">${money(r.amount)}</span></div>`;
@@ -3261,9 +3409,8 @@ function openSettings(){
     <h3>Capital One</h3><div class="grid2"><label class="f" for="gApr">Taux annuel (%)<input id="gApr" inputmode="decimal" value="${String(round2(c.capone.apr*100)).replace('.',',')}"></label><label class="f" for="gLim">Limite<input id="gLim" inputmode="decimal" value="${c.capone.limit}"></label><label class="f" for="gSd">Jour du relevé<input id="gSd" inputmode="numeric" value="${c.capone.stmtDay}"></label><label class="f" for="gDd">Jour d’échéance<input id="gDd" inputmode="numeric" value="${c.capone.dueDay}"></label></div>
     <h3>Corps</h3><label class="f" for="gGoal">Poids visé (lb)<input id="gGoal" inputmode="decimal" value="${c.goalWeight??''}"></label>
     <button class="primary" id="gSave">Enregistrer</button>
-    <h3>Connexion</h3><div class="muted small">Script : ${esc((conn.url||'').replace(/^https:\/\/script.google.com\/macros\/s\//,'').slice(0,18))}…</div>
-    <button id="gDisc">Changer l’URL ou le code secret</button>`, el => {
-      el.querySelector('#gDisc').onclick = () => { conn.url = null; conn.token = null; lsSet(LS.url, null); lsSet(LS.token, null); closeSheet(); };
+    ${accountHtml()}`, el => {
+      accountMount(el);
       el.querySelector('#gSave').onclick = () => { const g = id => num(el.querySelector(id).value);
         const nd = el.querySelector('#gNext').value, apr = g('#gApr');
         const values = { Paye: g('#gPay') ?? c.payAmount, VirMontant: g('#gTa') ?? 0, VirJour: g('#gTd') || 1, Taux: apr==null ? c.capone.apr : apr/100, Limite: g('#gLim') ?? c.capone.limit,
@@ -3336,6 +3483,7 @@ document.getElementById('view').addEventListener('click', e => {
   else if (a==='simSave'){ const v = { BudgetAutre:sim.budget.other, BudgetMer:sim.budget.wed, BudgetSam:sim.budget.sat, Strategie: sim.strategy==='fixed' ? 'Montant fixe' : 'Tout le surplus', MontantFixe:sim.fixed }; sim = null; enqueue({ t:'settings', values:v }); toast('Nouveaux objectifs adoptés.'); }
   else if (a==='retry') flush();
   else if (/^ob[A-Z]/.test(a)) obAct(a, b);
+  else if (/^gate[A-Z]/.test(a)) gateAct(a, b);
   else if (a==='connect'){ const u = document.getElementById('cuUrl').value.trim(), k = document.getElementById('cuTok').value.trim(); if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(u)){ toast('L’URL doit commencer par https://script.google.com/'); return; } if (!k){ toast('Entre le code secret.'); return; } conn.url = u; conn.token = k; lsSet(LS.url, u); lsSet(LS.token, k); sync.state = 'sync'; render(); flush(); }
   else if (a==='delWorkout') confirmIn(b, 'Confirmer', () => enqueue({ t:'delWorkout', id:b.dataset.id }));
   else if (a==='delBody') confirmIn(b, 'Sûr ?', () => enqueue({ t:'delBody', date:b.dataset.id }));
