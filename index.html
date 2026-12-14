@@ -283,7 +283,24 @@ a.btnlink{display:inline-flex;align-items:center;font:600 15px var(--body);color
 .ovrstrip b{font:700 18px var(--display);line-height:1.1}
 .ovrstrip em{font-style:normal;font-size:11px;font-weight:700}
 .ovrstrip .up{color:var(--good)} .ovrstrip .down{color:var(--bad)}
-.obgrid{display:grid;grid-template-columns:1fr 1fr;gap:6px}.obgrid2{display:grid;grid-template-columns:1fr 1fr;gap:6px}.obseg{text-align:left;white-space:normal;line-height:1.25;padding:10px 12px}.obseg[aria-pressed=true] .muted{color:inherit;opacity:.85}
+.obgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.obgrid5{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}.obstack{display:grid;gap:8px}
+.obseg{text-align:left;white-space:normal;line-height:1.25;padding:12px 14px;display:grid;gap:3px;min-height:56px}.obgrid5 .obseg{text-align:center;font-size:20px;min-height:60px}.obseg[aria-pressed=true] .muted{color:inherit;opacity:.85}
+body.onb nav.tabs,body.onb #toastXp{display:none}
+body.onb .wrap{max-width:540px;min-height:100dvh;padding:0 18px;display:block}
+.obw{min-height:100dvh;display:flex;flex-direction:column;gap:18px;padding:14px 0 calc(18px + env(safe-area-inset-bottom))}
+.obbar{display:flex;align-items:center;gap:10px}.obback{font-size:26px;line-height:1;padding:2px 10px;min-height:40px}
+.obprog{flex:1;height:6px;border-radius:3px;background:var(--line);overflow:hidden}.obprog i{display:block;height:100%;background:var(--plum);border-radius:3px;transition:width .3s}
+.obq{flex:1;display:grid;align-content:start;gap:14px}.obq h1{font-family:var(--display);font-size:32px;line-height:1.05;margin:18px 0 0}.obq>p{margin:0}
+.obq input{font-size:17px}
+.obfoot{display:grid;gap:8px;position:sticky;bottom:0;background:var(--bg);padding-top:8px}.obnext{min-height:52px;font-size:17px;width:100%}.obfoot p{text-align:center;margin:0}
+.obhi{text-align:center}.obmid{flex:1;display:grid;align-content:center;justify-items:center;gap:10px}.oblogo{width:112px;height:112px;border-radius:26px;box-shadow:var(--shadow)}
+.obtitle{font-family:var(--display);font-size:54px;letter-spacing:.02em;margin:4px 0 0}.obhi p{max-width:380px;margin:0}
+.obspin{animation:obp 1s ease-in-out infinite alternate}@keyframes obp{from{transform:scale(.92);opacity:.7}to{transform:scale(1.04);opacity:1}}
+.obacc{border:1px solid var(--line);background:var(--surface);border-radius:14px;padding:12px;display:grid;gap:10px}
+.obacc-h{display:flex;gap:6px}.obacc-h input{flex:1;font-weight:600}.obx{font-size:22px;padding:0 10px}
+.obtypes{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.obtypes .seg{padding:6px 6px;min-height:40px;white-space:normal;line-height:1.15;font-size:14px}.obadd{justify-self:start}
+.obrec{display:grid;grid-template-columns:90px 1fr;gap:10px;text-align:left;align-items:start;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px;white-space:normal;line-height:1.35;font-weight:400;color:var(--ink)}
+@media (min-width:700px){.obgrid{grid-template-columns:1fr 1fr 1fr}}
 </style>
 </head>
 <body>
@@ -831,6 +848,8 @@ function render(){
   const ae = document.activeElement;
   if (ae && view.contains(ae) && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)){ ae.addEventListener('focusout', () => setTimeout(scheduleRender, 400), { once:true }); return; }
   charts.forEach(c => c.destroy()); charts = [];
+  if (!conn.local && (!conn.url || !conn.token)){ obRender(false); return; }
+  document.body.classList.remove('onb');
   const tab = currentTab();
   document.querySelectorAll('nav.tabs a').forEach(a => a.setAttribute('aria-current', a.dataset.tab===tab ? 'page' : 'false'));
   let html = statusBanner() + (S.cfg ? draftBanner() : '');
@@ -848,47 +867,119 @@ function statusBanner(){
   if (conn.local || !conn.url || !conn.token) return '';
   return syncLine();
 }
-// ---------- Accueil (première ouverture) : profil, activité, niveau, argent ----------
-const ob = { act:null, lvl:'facile', n:3, freq:'14' };
+// ---------- Accueil (première ouverture) : une question par écran, puis l'app se charge selon les réponses ----------
+const OB_KEY = 'woa-ob';
+const OB_STEPS = ['hi', 'name', 'act', 'n', 'lvl', 'acc', 'pay', 'bud', 'body', 'recap'];
+const OB_TYPES = [['compte', 'Compte'], ['carte', 'Carte de crédit'], ['dette', 'Autre dette']];
+const ob = Object.assign({ step:0, name:'', act:null, lvl:'facile', n:3, accs:[{ name:'', type:'compte', bal:'', pct:'' }], pay:'', freq:'14', next:'', bud:'', budSat:'', w:'', goal:'' },
+  (() => { try { return JSON.parse(localStorage.getItem(OB_KEY)) || {}; } catch(e){ return {}; } })());
+const obSave = () => { try { localStorage.setItem(OB_KEY, JSON.stringify(ob)); } catch(e){} };
+const obAcc = () => ob.accs.filter(a => a.name.trim()), obBanks = () => obAcc().filter(a => a.type==='compte'), obDebts = () => obAcc().filter(a => a.type!=='compte');
+const obCard = () => { const d = obDebts(); return d.find(a => a.type==='carte') || d[0] || null; };
+const OB_FREQ = { '7':'chaque semaine', '14':'aux 2 semaines', 'bimensuel':'2 fois par mois', 'mensuel':'chaque mois', 'aucune':'pas de paye régulière' };
 function onboardingView(){
-  const seg = (k, v, l, sub) => `<button class="seg obseg" data-ob="${k}" data-v="${v}" aria-pressed="${String(ob[k])===String(v)}">${l}${sub ? `<span class="small muted" style="display:block;font-weight:400">${sub}</span>` : ''}</button>`;
-  const inp = (id, lab, ph, type) => `<label class="f" for="${id}">${lab}<input id="${id}" ${type==='num' ? 'inputmode="decimal"' : type==='date' ? 'type="date"' : ''} placeholder="${ph||''}"></label>`;
-  return `<header class="top"><div><div class="muted small">Bienvenue</div><h1>Crée ta carte de joueur</h1></div></header>
-  <section class="card"><p class="small">Woarg transforme ton activité physique et ton argent en notes de joueur, comme dans un jeu de sport : tu fais ce que tu as prévu, tu progresses ; tu lâches, tes notes s’usent doucement. Deux minutes pour commencer.</p>
-    ${inp('obName', 'Ton prénom', 'ex. Max')}</section>
-  <section class="card"><h2>1 · Ton activité principale</h2><p class="small muted">Elle donne son nom à ton premier groupe de notes et ton programme de départ. Tes autres notes (haut du corps, jambes, condition, argent) restent les mêmes pour tout le monde.</p>
-    <div class="row obgrid">${Object.entries(PROFILES).map(([k, P]) => seg('act', k, P.label)).join('')}</div></section>
-  <section class="card"><h2>2 · Ton niveau</h2>
-    <div class="row obgrid2">${seg('lvl', 'facile', 'Facile', 'Plus d’XP par séance, l’usure arrive plus tard et va moins vite.')}${seg('lvl', 'difficile', 'Difficile', 'Chaque point se mérite. L’usure commence vite si tu lâches.')}</div>
-    <div class="small muted" style="margin-top:6px">Séances par semaine visées</div><div class="row">${[2,3,4,5,6].map(n => seg('n', n, String(n))).join('')}</div></section>
-  <section class="card"><h2>3 · Ton argent</h2><p class="small muted">Les soldes d’aujourd’hui servent de point de départ. Laisse vide ce que tu n’as pas.</p>
-    <div class="grid2">${inp('obA1', 'Compte principal', 'ex. Desjardins, BMO')}${inp('obB1', 'Solde aujourd’hui ($)', 'ex. 850', 'num')}</div>
-    <div class="grid2">${inp('obA2', 'Compte secondaire (facultatif)', 'ex. épargne')}${inp('obB2', 'Solde ($)', '', 'num')}</div>
-    <div class="grid2">${inp('obA3', 'Carte de crédit (facultatif)', 'ex. Visa')}${inp('obB3', 'Montant dû ($)', '', 'num')}</div>
-    <div class="grid2">${inp('obLim', 'Limite de la carte ($)', 'ex. 3000', 'num')}${inp('obApr', 'Taux annuel (%)', 'ex. 20,99', 'num')}</div>
-    <div class="grid2">${inp('obPay', 'Paye nette ($)', 'ex. 1500', 'num')}${inp('obNext', 'Prochaine paye', '', 'date')}</div>
-    <div class="small muted">Tu es payé</div><div class="row">${seg('freq', '7', 'chaque semaine')}${seg('freq', '14', 'aux 2 semaines')}${seg('freq', 'bimensuel', '2 fois par mois')}${seg('freq', 'mensuel', 'chaque mois')}</div>
-    <div class="grid2">${inp('obBud', 'Budget pour tes dépenses de tous les jours ($/jour)', 'ex. 30', 'num')}${inp('obBudSat', 'Le samedi ($, facultatif)', 'pareil si vide', 'num')}</div></section>
-  <section class="card"><h2>4 · Ton corps (facultatif)</h2><div class="grid2">${inp('obW', 'Poids aujourd’hui (lb)', '', 'num')}${inp('obGoal', 'Poids visé (lb)', '', 'num')}</div></section>
-  <section class="card"><p class="small muted">Pour l’instant, tes données restent sur cet appareil seulement. Une version avec compte en ligne (pour changer de téléphone sans rien perdre) arrive bientôt.</p>
-    <button class="primary" data-act="obStart">Commencer</button></section>`;
+  const st = OB_STEPS[ob.step] || 'hi', total = OB_STEPS.length - 1;
+  const pill = (k, v, l, sub, extra) => `<button class="seg obseg" data-ob="${k}" data-v="${v}" ${extra||''} aria-pressed="${String(ob[k])===String(v)}"><b>${l}</b>${sub ? `<span class="small muted">${sub}</span>` : ''}</button>`;
+  const inp = (f, lab, ph, type, val) => `<label class="f">${lab}<input data-obf="${f}" ${type==='num' ? 'inputmode="decimal"' : type==='date' ? 'type="date"' : 'autocomplete="off"'} placeholder="${esc(ph||'')}" value="${esc(val ?? ob[f] ?? '')}"></label>`;
+  const money = v => { const x = num(v); return x==null ? '—' : x.toLocaleString('fr-CA', { maximumFractionDigits:2 })+' $'; };
+  let q = '', help = '', body = '', next = 'Suivant', skip = '';
+  if (st==='hi'){
+    return `<div class="obw obhi"><div class="obmid"><img src="icon-192.png" alt="" class="oblogo"><h1 class="obtitle">Woarg</h1>
+      <p>Ton activité physique et ton argent deviennent des notes de joueur, comme dans un jeu de sport.</p>
+      <p class="muted">Tu fais ce que tu as prévu, tu progresses. Tu lâches, tes notes s’usent doucement.</p></div>
+      <div class="obfoot"><button class="primary obnext" data-act="obNext">Créer ma carte de joueur</button><p class="small muted">Environ 2 minutes. Tes réponses restent sur cet appareil.</p></div></div>`;
+  }
+  if (st==='name'){ q = 'Comment tu t’appelles ?'; help = 'Ton prénom ou ton surnom. Il apparaît sur ta carte de joueur.'; body = inp('name', 'Prénom', 'ex. Max'); }
+  if (st==='act'){ q = 'Quelle est ton activité principale ?'; help = 'Ton programme de départ et ton premier groupe de notes s’adaptent à ce choix. Tu peux faire d’autres sports à côté : ils comptent aussi.';
+    body = `<div class="obgrid">${Object.entries(PROFILES).map(([k, P]) => pill('act', k, P.label, Object.values(P.sessions).map(s => s[0]).join(' · '))).join('')}</div>`; }
+  if (st==='n'){ q = 'Combien de séances par semaine ?'; help = 'Vise ce que tu peux tenir sur des mois, pas ta meilleure semaine. Tu pourras changer plus tard.';
+    body = `<div class="obgrid5">${[2,3,4,5,6].map(n => pill('n', n, String(n))).join('')}</div>`; }
+  if (st==='lvl'){ q = 'Quel niveau de difficulté ?'; help = 'Ça change la vitesse à laquelle tes notes montent et descendent.';
+    body = `<div class="obstack">${pill('lvl', 'facile', 'Facile', 'Plus d’XP par séance. Tes notes commencent à s’user 2 jours plus tard, et deux fois moins vite.')}${pill('lvl', 'difficile', 'Difficile', 'Chaque point se mérite. Si tu sautes des séances, tes notes baissent vite.')}</div>`; }
+  if (st==='acc'){ q = 'Tes comptes et tes dettes'; help = 'Le nom de chaque compte, et ce qu’il y a dedans aujourd’hui. Pour une carte de crédit, ajoute son taux d’intérêt.';
+    body = ob.accs.map((a, i) => { const debt = a.type!=='compte';
+      return `<div class="obacc"><div class="obacc-h"><input data-obf="accs.${i}.name" placeholder="${i ? 'Nom (ex. Visa, épargne)' : 'Nom (ex. compte chèque)'}" aria-label="Nom du compte" autocomplete="off" value="${esc(a.name)}">${ob.accs.length > 1 ? `<button class="ghost obx" data-act="obDelAcc" data-i="${i}" aria-label="Retirer">×</button>` : ''}</div>
+        <div class="obtypes">${OB_TYPES.map(([v, l]) => `<button class="seg" data-act="obType" data-i="${i}" data-v="${v}" aria-pressed="${a.type===v}">${l}</button>`).join('')}</div>
+        <div class="grid2">${inp('accs.'+i+'.bal', debt ? 'Montant dû ($)' : 'Solde aujourd’hui ($)', 'ex. 850', 'num', a.bal)}${debt ? inp('accs.'+i+'.pct', 'Taux annuel (%)', 'ex. 20,99', 'num', a.pct) : ''}</div></div>`; }).join('')
+      + `<button class="ghost obadd" data-act="obAddAcc">+ Ajouter un compte ou une dette</button>`
+      + (obBanks().length > 2 || obDebts().length > 1 ? `<p class="small muted">Pour l’instant, Woarg suit en détail 2 comptes et 1 carte (les premiers de la liste). Les autres sont gardés et s’ajouteront dans une prochaine version.</p>` : ''); }
+  if (st==='pay'){ q = 'Ta paye'; help = 'Le montant net qui arrive dans ton compte, et quand.';
+    body = `<div class="obgrid">${Object.entries(OB_FREQ).map(([v, l]) => pill('freq', v, l[0].toUpperCase()+l.slice(1))).join('')}</div>`
+      + (ob.freq==='aucune' ? '' : `<div class="grid2">${inp('pay', 'Montant net ($)', 'ex. 1500', 'num')}${inp('next', 'Prochaine paye', '', 'date')}</div>`); }
+  if (st==='bud'){ q = 'Combien veux-tu dépenser par jour ?'; help = 'Épicerie, resto, sorties : tout ce qui n’est pas une facture fixe. C’est ce qui fait monter ou baisser ta note Finances.';
+    body = `<div class="grid2">${inp('bud', 'Par jour ($)', 'ex. 30', 'num')}${inp('budSat', 'Le samedi ($, facultatif)', 'pareil si vide', 'num')}</div>`; }
+  if (st==='body'){ q = 'Ton poids (facultatif)'; help = 'Sert à la note Composition. Laisse vide si ça ne t’intéresse pas.';
+    body = `<div class="grid2">${inp('w', 'Aujourd’hui (lb)', '', 'num')}${inp('goal', 'Visé (lb)', '', 'num')}</div>`; skip = `<button class="ghost" data-act="obSkip">Passer</button>`; }
+  if (st==='recap'){ q = 'C’est bon ?'; help = 'Touche une ligne pour la modifier.'; next = 'Créer ma carte';
+    const card = obCard(), line = (s, l, v) => `<button class="obrec" data-act="obJump" data-v="${s}"><span class="muted small">${l}</span><span>${v}</span></button>`;
+    body = `<div class="obstack">${line('name', 'Nom', esc(ob.name.trim()))}${line('act', 'Activité', esc(PROFILES[ob.act].label)+' · '+ob.n+' séances par semaine')}${line('lvl', 'Niveau', ob.lvl==='facile' ? 'Facile' : 'Difficile')}
+      ${line('acc', 'Comptes', obBanks().map(a => esc(a.name)+' '+money(a.bal)).join('<br>') || '—')}
+      ${line('acc', 'Dettes', obDebts().map(a => esc(a.name)+' '+money(a.bal)+(num(a.pct)!=null ? ' · '+String(num(a.pct)).replace('.', ',')+' %' : '')+(a===card ? '' : ' (plus tard)')).join('<br>') || 'Aucune')}
+      ${line('pay', 'Paye', ob.freq==='aucune' ? 'Pas de paye régulière' : money(ob.pay)+' '+OB_FREQ[ob.freq]+(ob.next ? ', prochaine le '+dday(ob.next) : ''))}
+      ${line('bud', 'Budget', money(ob.bud)+' par jour'+(num(ob.budSat)!=null ? ', '+money(ob.budSat)+' le samedi' : ''))}
+      ${line('body', 'Poids', num(ob.w)!=null ? fnum(num(ob.w), 1)+' lb'+(num(ob.goal)!=null ? ' → '+fnum(num(ob.goal), 1)+' lb' : '') : '—')}</div>`; }
+  return `<div class="obw"><div class="obbar"><button class="ghost obback" data-act="obBack" aria-label="Retour">‹</button><div class="obprog" role="progressbar" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${ob.step}"><i style="width:${Math.round(ob.step/total*100)}%"></i></div><span class="small muted">${ob.step}/${total}</span></div>
+    <div class="obq"><h1>${q}</h1><p class="muted">${help}</p>${body}</div>
+    <div class="obfoot">${skip}<button class="primary obnext" data-act="obNext">${next}</button></div></div>`;
+}
+function obRender(focus){
+  document.body.classList.add('onb'); const tt = document.getElementById('toast'); if (tt) tt.remove();
+  const view = document.getElementById('view'); view.innerHTML = onboardingView(); scrollTo(0, 0);
+  if (focus !== false && matchMedia('(pointer:fine)').matches){ const f = view.querySelector('.obq input'); if (f && !f.value) f.focus({ preventScroll:true }); }
+}
+function obCheck(){
+  const st = OB_STEPS[ob.step];
+  if (st==='name' && !ob.name.trim()) return 'Écris ton prénom pour continuer.';
+  if (st==='act' && !ob.act) return 'Choisis une activité.';
+  if (st==='acc'){
+    if (!obBanks().length) return 'Ajoute au moins un compte de banque (avec son nom).';
+    const c = obCard(); if (c && c.type==='carte' && num(c.pct)==null) return 'Entre le taux d’intérêt de '+c.name.trim()+' (souvent autour de 20 %).';
+  }
+  if (st==='pay' && ob.freq!=='aucune' && num(ob.pay)==null) return 'Entre le montant de ta paye, ou choisis « Pas de paye régulière ».';
+  if (st==='bud' && num(ob.bud)==null) return 'Entre un montant par jour (une estimation suffit).';
+  return '';
+}
+function obAct(a, b){
+  if (a==='obNext'){ const err = obCheck(); if (err){ toast(err); return true; }
+    if (OB_STEPS[ob.step]==='recap'){ obFinish(); return true; }
+    ob.step = ob.jumpBack ? OB_STEPS.indexOf('recap') : ob.step + 1; ob.jumpBack = false; }
+  else if (a==='obBack'){ ob.step = ob.jumpBack ? OB_STEPS.indexOf('recap') : Math.max(0, ob.step - 1); ob.jumpBack = false; }
+  else if (a==='obSkip'){ ob.w = ''; ob.goal = ''; ob.step++; }
+  else if (a==='obJump'){ ob.step = OB_STEPS.indexOf(b.dataset.v); ob.jumpBack = true; }
+  else if (a==='obType'){ ob.accs[+b.dataset.i].type = b.dataset.v; }
+  else if (a==='obAddAcc'){ ob.accs.push({ name:'', type: obBanks().length ? 'carte' : 'compte', bal:'', pct:'' }); obSave(); obRender(false); const ins = document.querySelectorAll('.obacc-h input'); ins[ins.length-1].focus(); return true; }
+  else if (a==='obDelAcc'){ ob.accs.splice(+b.dataset.i, 1); }
+  else return false;
+  obSave(); obRender(a==='obNext' || a==='obBack' || a==='obJump'); return true;
+}
+document.addEventListener('click', e => { const b = e.target.closest('[data-ob]'); if (!b) return;
+  ob[b.dataset.ob] = b.dataset.ob==='n' ? +b.dataset.v : b.dataset.v; obSave();
+  if (b.dataset.ob==='freq'){ obRender(false); return; }
+  document.querySelectorAll(`[data-ob="${b.dataset.ob}"]`).forEach(x => x.setAttribute('aria-pressed', x===b)); });
+document.addEventListener('input', e => { const f = e.target.dataset && e.target.dataset.obf; if (!f) return;
+  const p = f.split('.'); if (p.length===3) ob.accs[+p[1]][p[2]] = e.target.value; else ob[f] = e.target.value; obSave(); });
+document.addEventListener('keydown', e => { if (e.key==='Enter' && document.body.classList.contains('onb') && e.target.matches('[data-obf]')){ e.preventDefault(); const b = document.querySelector('.obnext'); if (b) b.click(); } });
+function obFinish(){
+  const view = document.getElementById('view');
+  view.innerHTML = `<div class="obw obhi"><div class="obmid"><img src="icon-192.png" alt="" class="oblogo obspin"><h1>On prépare ta carte…</h1><p class="muted">Programme ${esc(PROFILES[ob.act].label.toLowerCase())}, ${ob.n} séances par semaine, niveau ${ob.lvl}.</p></div></div>`;
+  setTimeout(obStart, 900);
 }
 function obStart(){
-  const v = id => (document.getElementById(id) || {}).value || '', n = id => num(v(id));
-  if (!ob.act){ toast('Choisis ton activité principale.'); return; }
-  if (!v('obA1').trim()){ toast('Donne un nom à ton compte principal.'); return; }
-  const t = TODAY(), next = v('obNext') || addDays(t, 7), bud = n('obBud') || 0;
-  const reg = [['Nom', v('obName').trim() || 'Joueur'], ['Activite', ob.act], ['Niveau', ob.lvl], ['SeancesSemaine', ob.n],
-    ['Compte1', v('obA1').trim()], ['Compte2', v('obA2').trim() || 'Compte secondaire'], ['Carte', v('obA3').trim() || 'Carte de crédit'], ['Club', PROFILES[ob.act].club ? 'Mon club' : ''],
-    ['Paye', n('obPay') || 0], ['PayeRef', next], ['PayeFreq', ob.freq], ['BudgetAutre', bud], ['BudgetMer', bud], ['BudgetSam', n('obBudSat') ?? bud],
-    ['VirMontant', 0], ['VirJour', 1], ['Coussin', 100], ['Taux', (n('obApr') || 0) / 100], ['Limite', n('obLim') || 0], ['JourReleve', 15], ['JourEcheance', 11],
-    ['Strategie', 'Tout le surplus'], ['MontantFixe', 0], ['DebutMuscu', t], ['PoidsVise', n('obGoal') ?? ''], ['CarteZeroVisee', ''], ['PaiementsFlexibles', ''], ['PaiementsFaits', ''], ['Rivaux', ''],
-    ['Supersets', ''], ['Unilatéral', ''], ['Bandes', '']].map(([k, x]) => [k, '', x, '']);
+  const t = TODAY(), n = v => num(v), banks = obBanks(), card = obCard(), main = banks[0], sec = banks[1];
+  const bud = n(ob.bud) || 0, payOn = ob.freq!=='aucune', next = (payOn && ob.next) || addDays(t, 7);
+  const extra = obAcc().filter(a => a!==main && a!==sec && a!==card).map(a => [a.name.trim(), a.type, n(a.bal) ?? 0, n(a.pct) ?? ''].join('|')).join(';');
+  const reg = [['Nom', ob.name.trim() || 'Joueur'], ['Activite', ob.act], ['Niveau', ob.lvl], ['SeancesSemaine', ob.n],
+    ['Compte1', main.name.trim()], ['Compte2', sec ? sec.name.trim() : 'Compte secondaire'], ['Carte', card ? card.name.trim() : 'Carte de crédit'], ['Club', PROFILES[ob.act].club ? 'Mon club' : ''],
+    ['Paye', payOn ? n(ob.pay) || 0 : 0], ['PayeRef', next], ['PayeFreq', payOn ? ob.freq : '14'], ['BudgetAutre', bud], ['BudgetMer', bud], ['BudgetSam', n(ob.budSat) ?? bud],
+    ['VirMontant', 0], ['VirJour', 1], ['Coussin', 100], ['Taux', card ? (n(card.pct) || 0) / 100 : 0], ['Limite', 0], ['JourReleve', 15], ['JourEcheance', 11],
+    ['Strategie', 'Tout le surplus'], ['MontantFixe', 0], ['DebutMuscu', t], ['PoidsVise', n(ob.goal) ?? ''], ['CarteZeroVisee', ''], ['PaiementsFlexibles', ''], ['PaiementsFaits', ''], ['Rivaux', ''],
+    ['Supersets', ''], ['Unilatéral', ''], ['Bandes', ''], ['AutresComptes', extra]].map(([k, x]) => [k, '', x, '']);
   const R = emptyRaw(); R.reglages = reg; R.programme = programRows(ob.act);
-  R.soldes.push([t, n('obB1') ?? 0, n('obB2') ?? 0, '', n('obB3') ?? 0, '', '', '', 'Accueil']);
-  if (n('obW')) R.pesees.push([t, n('obW'), '', '', '']);
+  R.soldes.push([t, n(main.bal) ?? 0, sec ? n(sec.bal) ?? 0 : 0, '', card ? Math.abs(n(card.bal) ?? 0) : 0, '', '', '', 'Accueil']);
+  if (n(ob.w)) R.pesees.push([t, n(ob.w), '', '', '']);
   raw = R; lsSet(LS.cache, raw); conn.local = true; lsSet('woa-local', true); outbox = []; lsSet(LS.outbox, outbox);
-  rebuild(); location.hash = '#jour'; render(); toast('C’est parti ! Ton programme '+PROFILES[ob.act].label.toLowerCase()+' est prêt dans Muscu.');
+  try { localStorage.removeItem(OB_KEY); } catch(e){}
+  document.body.classList.remove('onb'); rebuild(); location.hash = '#jour'; render(); toast('C’est parti ! Ton programme '+PROFILES[ob.act].label.toLowerCase()+' est prêt dans Muscu.');
 }
 function setupView(){
   return `<header class="top"><div><div class="muted small">Première ouverture sur cet appareil</div><h1>Connecter ton Google Sheets</h1></div></header>
@@ -2482,8 +2573,6 @@ function openSheet(title, bodyHtml, onMount){ title = relabel(title); bodyHtml =
   // Sur PC (souris), le curseur va dans le 1er champ. Sur le téléphone, non : le clavier cacherait la moitié de la fenêtre.
   const f = root.querySelector('input,select,button:not([data-close])'); if (f && f.tagName!=='BUTTON' && matchMedia('(pointer:fine)').matches) f.focus({ preventScroll:true });
 }
-document.addEventListener('click', e => { const b = e.target.closest('[data-ob]'); if (!b) return; ob[b.dataset.ob] = b.dataset.ob==='n' ? +b.dataset.v : b.dataset.v;
-  document.querySelectorAll(`[data-ob="${b.dataset.ob}"]`).forEach(x => x.setAttribute('aria-pressed', x===b)); });
 document.addEventListener('keydown', e => { if (e.key==='Escape' && document.querySelector('#sheetRoot .sheet') && !e.defaultPrevented){ e.preventDefault(); closeSheet(); } });
 function closeSheet(){ document.getElementById('sheetRoot').innerHTML = ''; scheduleRender(); }
 // Au démarrage : séance touchée il y a moins de 90 min → on la rouvre tout de suite.
@@ -3246,7 +3335,7 @@ document.getElementById('view').addEventListener('click', e => {
   else if (a==='simReset'){ sim = null; render(); }
   else if (a==='simSave'){ const v = { BudgetAutre:sim.budget.other, BudgetMer:sim.budget.wed, BudgetSam:sim.budget.sat, Strategie: sim.strategy==='fixed' ? 'Montant fixe' : 'Tout le surplus', MontantFixe:sim.fixed }; sim = null; enqueue({ t:'settings', values:v }); toast('Nouveaux objectifs adoptés.'); }
   else if (a==='retry') flush();
-  else if (a==='obStart') obStart();
+  else if (/^ob[A-Z]/.test(a)) obAct(a, b);
   else if (a==='connect'){ const u = document.getElementById('cuUrl').value.trim(), k = document.getElementById('cuTok').value.trim(); if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(u)){ toast('L’URL doit commencer par https://script.google.com/'); return; } if (!k){ toast('Entre le code secret.'); return; } conn.url = u; conn.token = k; lsSet(LS.url, u); lsSet(LS.token, k); sync.state = 'sync'; render(); flush(); }
   else if (a==='delWorkout') confirmIn(b, 'Confirmer', () => enqueue({ t:'delWorkout', id:b.dataset.id }));
   else if (a==='delBody') confirmIn(b, 'Sûr ?', () => enqueue({ t:'delBody', date:b.dataset.id }));
